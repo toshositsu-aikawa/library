@@ -3213,7 +3213,7 @@ function escHtml(str) {
 // ============================================================
 // Supabase 接続設定
 // ============================================================
-console.log('%c📚 図書館システム v2026-11-20-fix38（「愛川町図書館で探す」ボタン：入力中のキーワードをコピーして図書館の蔵書検索を開く）', 'color:#3dd68c;font-weight:bold;font-size:14px');
+console.log('%c📚 図書館システム v2026-12-01-fix39（点検で未登録のISBNを読んだとき、紙台帳の候補から登録番号を選んで登録）', 'color:#3dd68c;font-weight:bold;font-size:14px');
 
 const SUPABASE_URL = 'https://yxcedrosznhjwurljrhu.supabase.co'
 const SUPABASE_KEY = 'sb_publishable_JaeKjAYNsT8_2pdaa2iL0Q_nTfZLmXa'
@@ -7943,6 +7943,194 @@ async function runNdcFetch(testMode) {
 // 未登録本データを一時保存
 let pendingBookData = null;
 
+// ===== fix39：未登録ISBNの登録時に、紙台帳（ledger_books）の候補から登録番号を選ぶ =====
+let _lcCache = { cd: null, rows: null, regSet: null, promise: null };  // 学校ごとの候補キャッシュ
+let _lcShown = [];      // いま画面に出している候補（ボタンの data-i で参照）
+let _lcModalSeq = 0;    // モーダルを開くたびに増やす（古い非同期結果の捨て用）
+
+// 書名の正規化：NFKC、空白・記号を除去、カタカナ→ひらがな、英字は小文字
+function lcNormTitle(s) {
+  let t = String(s == null ? '' : s).normalize('NFKC').toLowerCase();
+  t = t.replace(/[\s　・、。！？!?「」『』（）()〈〉【】ー－\-―〜~：:,，.．\/／]/g, '');
+  t = t.replace(/[ァ-ヶ]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60));
+  return t;
+}
+function lcBigrams(s) {
+  const m = new Map();
+  if (s.length === 1) { m.set(s, 1); return m; }
+  for (let i = 0; i < s.length - 1; i++) { const g = s.substr(i, 2); m.set(g, (m.get(g) || 0) + 1); }
+  return m;
+}
+// 書名の類似度（0〜1）：bigramのDice係数。一方が他方を含むときは0.9以上
+function lcTitleScore(a, b) {
+  const x = lcNormTitle(a), y = lcNormTitle(b);
+  if (!x || !y) return 0;
+  const A = lcBigrams(x), B = lcBigrams(y);
+  let inter = 0, na = 0, nb = 0;
+  A.forEach(v => { na += v; });
+  B.forEach(v => { nb += v; });
+  A.forEach((v, g) => { if (B.has(g)) inter += Math.min(v, B.get(g)); });
+  let sc = (2 * inter) / (na + nb);
+  const shorter = x.length <= y.length ? x : y, longer = x.length <= y.length ? y : x;
+  if (shorter.length >= 2 && longer.includes(shorter)) sc = Math.max(sc, 0.9);
+  return sc;
+}
+// 著者の姓（役割語・空白・／を除いて先頭2文字）
+function lcAuthorKey(s) {
+  let t = String(s == null ? '' : s).normalize('NFKC').toLowerCase();
+  t = t.replace(/監修|[著作文絵画訳編]/g, '').replace(/[\s\/／、,，・:：]/g, '');
+  return t.slice(0, 2);
+}
+function lcPubMatch(a, b) {
+  const x = lcNormTitle(a), y = lcNormTitle(b);
+  return x.length >= 2 && y.length >= 2 && (x.includes(y) || y.includes(x));
+}
+// 台帳の1行と書誌情報の総合スコア
+function lcScore(row, info) {
+  let sc = lcTitleScore(row.title, info.title);
+  // シリーズの巻数が違うときは下げる（例：「科学ブック2」と「科学ブック3」）
+  const na = (String(row.title || '').normalize('NFKC').match(/\d+/g) || []).join(','), nb = (String(info.title || '').normalize('NFKC').match(/\d+/g) || []).join(',');
+  if (na && nb && na !== nb) sc -= 0.3;
+  const ka = lcAuthorKey(row.author), kb = lcAuthorKey(info.author);
+  if (ka.length >= 2 && ka === kb) sc += 0.1;
+  if (lcPubMatch(row.publisher, info.publisher)) sc += 0.05;
+  return sc;
+}
+// 受入年度（accession_date がある場合のみ。1〜3月は前年度）
+function lcFiscalYear(accessionDate) {
+  const m = /^(\d{4})-(\d{2})/.exec(String(accessionDate || ''));
+  if (!m) return null;
+  const y = Number(m[1]), mo = Number(m[2]);
+  return mo <= 3 ? y - 1 : y;
+}
+
+// その学校の台帳(pending)全行と books の登録番号集合をキャッシュ付きで取得
+function lcLoadCache(cd) {
+  if (_lcCache.cd === cd && _lcCache.promise) return _lcCache.promise;
+  const p = (async () => {
+    const rows = [];
+    const PAGE = 1000;
+    let from = 0;
+    while (true) {
+      const { data, error } = await db.from('ledger_books')
+        .select('registration_no,title,author,publisher,price,accession_date,accession_year,class_no')
+        .eq('school_cd', cd).eq('status', 'pending')
+        .order('registration_no', { ascending: true }).range(from, from + PAGE - 1);
+      if (error) throw error;
+      (data || []).forEach(r => rows.push(r));
+      if (!data || data.length < PAGE) break;
+      from += PAGE;
+    }
+    const regSet = await ledgerFetchRegNoSet('books', cd);
+    return { rows, regSet };
+  })();
+  _lcCache = { cd, rows: null, regSet: null, promise: p };
+  p.then(v => { if (_lcCache.promise === p) { _lcCache.rows = v.rows; _lcCache.regSet = v.regSet; } })
+   .catch(() => { if (_lcCache.promise === p) _lcCache = { cd: null, rows: null, regSet: null, promise: null }; });
+  return p;
+}
+
+function lcCandidateBtnHtml(row, idx) {
+  const when = row.accession_date ? String(row.accession_date) : (row.accession_year ? `${ledgerEsc(row.accession_year)}年` : '');
+  const priceTxt = row.price != null && row.price !== '' ? `${ledgerEsc(row.price)}円` : '';
+  const sub = [row.author, row.publisher].filter(Boolean).map(ledgerEsc).join(' ／ ');
+  const meta = [priceTxt, when ? `受入 ${ledgerEsc(when)}` : ''].filter(Boolean).join('　');
+  return `<button type="button" class="lc-cand" data-i="${idx}" style="display:block;width:100%;min-height:64px;text-align:left;padding:10px 14px;margin-bottom:8px;background:var(--bg3);color:var(--text);border:2px solid var(--blue);border-radius:12px;cursor:pointer;">
+    <div style="font-family:'JetBrains Mono',monospace;font-weight:700;font-size:1.25em;color:var(--blue);">${ledgerEsc(row.registration_no)}</div>
+    <div style="font-size:.95em;font-weight:600;">${ledgerEsc(row.title)}</div>
+    <div style="font-size:.78em;color:var(--text3);">${sub || '　'}</div>
+    <div style="font-size:.78em;color:var(--text3);">${meta}</div>
+  </button>`;
+}
+function lcRenderList(boxId, rows, emptyMsg) {
+  const box = document.getElementById(boxId);
+  if (!box) return;
+  const base = _lcShown.length;
+  rows.forEach(r => _lcShown.push(r));
+  box.innerHTML = rows.length
+    ? rows.map((r, i) => lcCandidateBtnHtml(r, base + i)).join('')
+    : `<div style="font-size:.82em;color:var(--text3);padding:6px 0;">${ledgerEsc(emptyMsg)}</div>`;
+}
+
+// 候補欄を作る（モーダルを開いた直後に呼ぶ）。失敗・テーブルなしのときは静かに消す
+async function lcSetupSection(seq, info) {
+  const wrap = document.getElementById('lcSection');
+  if (!wrap) return;
+  const cd = currentSchoolCd;
+  let cache;
+  try {
+    cache = await lcLoadCache(cd);
+  } catch (e) {
+    if (!ledgerIsMissingTable(e)) console.warn('台帳候補の取得に失敗:', e);
+    if (seq === _lcModalSeq) wrap.remove();
+    return;
+  }
+  if (seq !== _lcModalSeq || !document.getElementById('lcSection')) return;
+  const avail = () => cache.rows.filter(r => !cache.regSet.has(normalizeRegNo(r.registration_no)));
+  document.getElementById('lcStatus').textContent = '📜 台帳の候補（本に書かれている登録番号と同じものを選んでください）';
+  document.getElementById('lcManual').style.display = '';
+  if (info) {
+    const cands = avail().map(r => ({ r, s: lcScore(r, info) })).filter(x => x.s >= 0.45)
+      .sort((a, b) => b.s - a.s).slice(0, 5).map(x => x.r);
+    lcRenderList('lcCands', cands, '台帳に近い書名が見つかりませんでした');
+  } else {
+    document.getElementById('lcCands').innerHTML = '';
+  }
+  const run = () => {
+    const q = document.getElementById('lcQuery').value.trim();
+    if (!q) return;
+    let hits;
+    if (/^[0-9０-９]+$/.test(q)) {
+      const k = normalizeRegNo(q.normalize('NFKC'));
+      hits = avail().filter(r => normalizeRegNo(r.registration_no) === k);
+    } else {
+      const k = lcNormTitle(q);
+      hits = k ? avail().filter(r => lcNormTitle(r.title).includes(k)) : [];
+    }
+    lcRenderList('lcFound', hits.slice(0, 10), '台帳に見つかりませんでした');
+  };
+  document.getElementById('lcSearchBtn').addEventListener('click', run);
+  document.getElementById('lcQuery').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); run(); } });
+  document.getElementById('lcSection').addEventListener('click', e => {
+    const b = e.target.closest('.lc-cand');
+    if (b) lcPick(_lcShown[Number(b.dataset.i)]);
+  });
+}
+
+// 候補ボタン押下：確認なしでそのまま登録
+async function lcPick(row) {
+  if (!row || !pendingBookData || pendingBookData.fromLedger) return;
+  const p = pendingBookData;
+  const bib = p._bib || {};
+  p.registration_no = String(row.registration_no);
+  p.title = bib.title || row.title || '';
+  p.author = bib.author || row.author || '';
+  p.publisher = bib.publisher || row.publisher || '';
+  p.price = (row.price != null && row.price !== '' ? row.price : null) || bib.price || null;
+  const fy = lcFiscalYear(row.accession_date);
+  if (fy != null) p.purchase_fiscal_year = fy;
+  p.fromLedger = true;
+  await registerHomeBook();
+}
+// 登録成功後：台帳行へ isbn を書き込み → status を linked に → キャッシュ更新（失敗は console.warn のみ）
+async function lcAfterRegister(cd, isbn, regNo) {
+  try {
+    const { error } = await db.from('ledger_books').update({ isbn }).eq('school_cd', cd).eq('registration_no', regNo);
+    if (error) console.warn('台帳へのISBN書き込みに失敗:', error);
+  } catch (e) { console.warn('台帳へのISBN書き込みに失敗:', e); }
+  try {
+    const { error } = await db.from('ledger_books').update({ status: 'linked' }).eq('school_cd', cd).eq('registration_no', regNo);
+    if (error) console.warn('台帳のstatus更新に失敗:', error);
+  } catch (e) { console.warn('台帳のstatus更新に失敗:', e); }
+  if (_lcCache.cd === cd && _lcCache.rows) {
+    const k = normalizeRegNo(regNo);
+    _lcCache.rows = _lcCache.rows.filter(r => normalizeRegNo(r.registration_no) !== k);
+    if (_lcCache.regSet) _lcCache.regSet.add(k);
+    if (_lcCache.promise) _lcCache.promise = Promise.resolve({ rows: _lcCache.rows, regSet: _lcCache.regSet });
+  }
+}
+// ===== fix39 ここまで =====
+
 // 未登録本を登録するモーダルを表示
 function showRegisterModal(isbn, bookInfo, shelfId = null, context = 'home') {
   const isAikBarcode = isLocalBarcode(isbn);
@@ -7952,6 +8140,7 @@ function showRegisterModal(isbn, bookInfo, shelfId = null, context = 'home') {
   const price = bookInfo ? (bookInfo.price || null) : null;
 
   pendingBookData = { isbn, title, author, publisher, price, shelfId, context };
+  if (bookInfo) pendingBookData._bib = { title, author, publisher, price };   // fix39：書誌（openBD）の値を保持
 
   const existing = document.getElementById('unregModal');
   if (existing) existing.remove();
@@ -8020,6 +8209,18 @@ function showRegisterModal(isbn, bookInfo, shelfId = null, context = 'home') {
         <div style="font-size:1.1em;font-weight:700;margin-bottom:4px;">📚 未登録の本が見つかりました</div>
         <div style="font-size:.8em;color:var(--text3);font-family:monospace;margin-bottom:10px;">ISBN: ${isbn}</div>
         ${infoNote}
+        <div id="lcSection" style="margin-bottom:14px;padding:10px;border:1px solid var(--border);border-radius:12px;">
+          <div id="lcStatus" style="font-size:.85em;font-weight:700;color:var(--blue);margin-bottom:8px;">📜 台帳の候補を探しています…</div>
+          <div id="lcCands"></div>
+          <div id="lcManual" style="display:none;margin-top:6px;">
+            <div style="font-size:.75em;color:var(--text3);margin-bottom:4px;">台帳を書名か登録番号で探す</div>
+            <div style="display:flex;gap:6px;margin-bottom:8px;">
+              <input id="lcQuery" class="form-input" type="text" placeholder="書名 または 登録番号" style="flex:1;font-size:.9em;" />
+              <button id="lcSearchBtn" type="button" style="padding:8px 14px;background:var(--bg4);color:var(--text);border:none;border-radius:8px;font-weight:700;cursor:pointer;">探す</button>
+            </div>
+            <div id="lcFound"></div>
+          </div>
+        </div>
         <div style="margin-bottom:12px;">
           <label style="font-size:.85em;color:var(--text3);display:block;margin-bottom:4px;">書名 <span style="color:var(--red);">*</span></label>
           <input id="unregTitle" class="form-input" type="text" placeholder="書名を入力してください" style="font-size:1em;" />
@@ -8067,6 +8268,13 @@ function showRegisterModal(isbn, bookInfo, shelfId = null, context = 'home') {
       const focusId = (pendingBookData && pendingBookData.context === 'inv') ? 'invIsbn' : 'homeIsbn';
       document.getElementById(focusId)?.focus();
     });
+    // fix39：台帳の候補欄（学校が1校に決まっているときだけ）
+    const _lcSeq = ++_lcModalSeq;
+    if (currentSchoolCd && currentSchoolCd !== 'all' && currentSchoolCd !== 'admin' && SCHOOLS.some(sc => sc.cd === currentSchoolCd)) {
+      lcSetupSection(_lcSeq, bookInfo ? { title, author, publisher } : null);
+    } else {
+      document.getElementById('lcSection')?.remove();
+    }
     // 書誌情報がある場合は登録番号欄に、ない場合は書名欄にフォーカス
     setTimeout(() => {
       const target = title ? 'unregRegNo' : 'unregTitle';
@@ -8082,7 +8290,7 @@ async function registerHomeBook() {
   const modal = document.getElementById('unregModal');
   if (modal) modal.remove();
 
-  const { isbn, title, author, publisher, price, shelfId, registration_no, context, splitFromBookId } = pendingBookData;
+  const { isbn, title, author, publisher, price, shelfId, registration_no, context, splitFromBookId, fromLedger, purchase_fiscal_year } = pendingBookData;
   const isInv = context === 'inv';
   // 結果は「いま見ている画面」に表示する
   const fb = document.getElementById(isInv ? 'invFeedback' : 'homeFeedback');
@@ -8099,6 +8307,7 @@ async function registerHomeBook() {
   };
   if (shelfId) insertData.shelf_id = Number(shelfId);
   if (registration_no) insertData.registration_no = registration_no;
+  if (purchase_fiscal_year != null) insertData.purchase_fiscal_year = purchase_fiscal_year;   // fix39
 
   const { data: newBook, error } = await db.from('books').insert(insertData).select().single();
   pendingBookData = null;
@@ -8117,7 +8326,8 @@ async function registerHomeBook() {
   if (error) {
     if (fb) fb.innerHTML = `<div class="feedback warn"><div class="fb-icon">❌</div><div><div class="fb-title">登録失敗</div><div class="fb-body">${error.message}</div></div></div>`;
   } else {
-    const regLabel = registration_no ? `（登録番号：${registration_no}）` : '';
+    const regLabel = fromLedger ? `（台帳 登録番号${registration_no} と結び付けて登録）` : (registration_no ? `（登録番号：${registration_no}）` : '');   // fix39
+    if (fromLedger) lcAfterRegister(currentSchoolCd, isbn, registration_no);   // fix39
     if (fb) fb.innerHTML = `<div class="feedback ok"><div class="fb-icon">✅</div><div><div class="fb-title">登録完了</div><div class="fb-body">${title} を蔵書に追加しました${regLabel}</div></div></div>`;
 
     if (isInv) {
@@ -8139,7 +8349,7 @@ async function registerHomeBook() {
       updateInvUI();
       const now = new Date();
       const t = `${now.getHours()}:${String(now.getMinutes()).padStart(2,'0')}`;
-      addInvLog(t, `【新規登録】${title}${regLabel}`, 'ok');
+      addInvLog(t, `${fromLedger ? '【台帳と結び付けて登録】' : '【新規登録】'}${title}${regLabel}`, 'ok');
     }
 
     await loadStats(currentSchoolCd);
