@@ -3213,7 +3213,7 @@ function escHtml(str) {
 // ============================================================
 // Supabase 接続設定
 // ============================================================
-console.log('%c📚 図書館システム v2026-12-04-fix40（Excelインポート：登録番号だけで照合・全件取得・状態列の除籍に対応）', 'color:#3dd68c;font-weight:bold;font-size:14px');
+console.log('%c📚 図書館システム v2026-12-05-fix41（インポート：項目の組み合わせごとにまとめて登録・失敗時は1件ずつ再試行してエラー内容を表示）', 'color:#3dd68c;font-weight:bold;font-size:14px');
 
 const SUPABASE_URL = 'https://yxcedrosznhjwurljrhu.supabase.co'
 const SUPABASE_KEY = 'sb_publishable_JaeKjAYNsT8_2pdaa2iL0Q_nTfZLmXa'
@@ -10070,12 +10070,30 @@ async function handleImportFile(input) {
       }
 
       // fix40：新規分は200件ずつまとめて登録する
-      for (let i = 0; i < toInsert.length; i += 200) {
-        resultEl.innerHTML = `<div style="color:var(--text3);font-size:13px;">登録中…（${Math.min(i + 200, toInsert.length)} / ${toInsert.length}）</div>`;
-        const chunk = toInsert.slice(i, i + 200);
-        const { error } = await db.from('books').insert(chunk);
-        if (error) { errors += chunk.length; console.warn('インポート登録エラー:', error); }
-        else added += chunk.length;
+      // fix41：まとめて登録するときは全行の項目（キー）がそろっている必要があるため、
+      // 項目の組み合わせが同じ行ごとにグループ分けしてから登録する。
+      // また、まとめて失敗したグループは1件ずつ登録し直し、失敗した行と理由を表示する。
+      const groups = {};
+      toInsert.forEach(d => {
+        const sig = Object.keys(d).sort().join(',');
+        (groups[sig] = groups[sig] || []).push(d);
+      });
+      const failedRows = [];
+      let doneCnt = 0;
+      for (const list of Object.values(groups)) {
+        for (let i = 0; i < list.length; i += 200) {
+          const chunk = list.slice(i, i + 200);
+          doneCnt += chunk.length;
+          resultEl.innerHTML = `<div style="color:var(--text3);font-size:13px;">登録中…（${doneCnt} / ${toInsert.length}）</div>`;
+          const { error } = await db.from('books').insert(chunk);
+          if (!error) { added += chunk.length; continue; }
+          console.warn('インポート一括登録エラー（1件ずつ再試行）:', error);
+          for (const one of chunk) {
+            const { error: e1 } = await db.from('books').insert(one);
+            if (e1) { errors++; failedRows.push(`${one.registration_no || '(番号なし)'} ${one.title}：${e1.message}`); }
+            else added++;
+          }
+        }
       }
 
       resultEl.innerHTML = `
@@ -10086,6 +10104,7 @@ async function handleImportFile(input) {
           ${skipped > 0 ? `<div style="color:var(--text3);">変更なしスキップ：${skipped}件</div>` : ''}
           ${withdrawnCnt > 0 ? `<div style="color:var(--text3);">うち除籍として登録・更新：${withdrawnCnt}件</div>` : ''}
           ${errors > 0 ? `<div style="color:var(--red);">エラー：${errors}件</div>` : ''}
+          ${(typeof failedRows !== 'undefined' && failedRows.length) ? `<details style="margin-top:6px;"><summary style="cursor:pointer;color:var(--red);">エラーの内容（先頭20件）</summary><div style="font-size:12px;white-space:pre-wrap;margin-top:4px;">${failedRows.slice(0,20).map(x => x.replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))).join('\n')}</div></details>` : ''}
         </div>`;
       await loadBooks(currentSchoolCd);
       await loadStats(currentSchoolCd);
