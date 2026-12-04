@@ -3213,7 +3213,7 @@ function escHtml(str) {
 // ============================================================
 // Supabase 接続設定
 // ============================================================
-console.log('%c📚 図書館システム v2026-12-01-fix39（点検で未登録のISBNを読んだとき、紙台帳の候補から登録番号を選んで登録）', 'color:#3dd68c;font-weight:bold;font-size:14px');
+console.log('%c📚 図書館システム v2026-12-04-fix40（Excelインポート：登録番号だけで照合・全件取得・状態列の除籍に対応）', 'color:#3dd68c;font-weight:bold;font-size:14px');
 
 const SUPABASE_URL = 'https://yxcedrosznhjwurljrhu.supabase.co'
 const SUPABASE_KEY = 'sb_publishable_JaeKjAYNsT8_2pdaa2iL0Q_nTfZLmXa'
@@ -9943,17 +9943,26 @@ async function handleImportFile(input) {
         return;
       }
 
-      const mode = document.getElementById('importDuplicateMode').value;
-
-      // 既存データを取得（登録番号・ISBN・書名で検索用）
-      const { data: existingBooks } = await db.from('books')
-        .select('id, isbn, title, registration_no, author, publisher, category, language, delivery_date, purchase_fiscal_year, price, copies, is_donated, donated_by')
-        .eq('school_cd', currentSchoolCd);
+      // fix40：既存データは1000件ずつ全件取得する（以前は先頭1000件しか取れず、照合漏れが起きていた）
+      const existingBooks = [];
+      {
+        const PAGE = 1000;
+        for (let from = 0; ; from += PAGE) {
+          const { data, error } = await db.from('books')
+            .select('id, isbn, title, registration_no, author, publisher, category, language, delivery_date, purchase_fiscal_year, price, copies, is_donated, donated_by, status')
+            .eq('school_cd', currentSchoolCd)
+            .order('id', { ascending: true })
+            .range(from, from + PAGE - 1);
+          if (error) throw error;
+          existingBooks.push(...(data || []));
+          if (!data || data.length < PAGE) break;
+        }
+      }
       const existingByRegNo = {};
       const existingByIsbn  = {};
       const existingByTitle = {};
-      (existingBooks || []).forEach(b => {
-        if (b.registration_no) existingByRegNo[b.registration_no.trim()] = b;
+      existingBooks.forEach(b => {
+        if (b.registration_no) existingByRegNo[String(b.registration_no).trim()] = b;
         if (b.isbn) existingByIsbn[b.isbn.replace(/-/g,'')] = b;
         existingByTitle[b.title] = b;
       });
@@ -9964,13 +9973,16 @@ async function handleImportFile(input) {
         return String(v).trim();
       }
       function isDifferent(existing, newData) {
-        const fields = ['title','author','publisher','category','language','isbn',
-                        'registration_no','delivery_date','purchase_fiscal_year',
-                        'price','copies','is_donated','donated_by'];
-        return fields.some(f => normalize(existing[f]) !== normalize(newData[f]));
+        return Object.keys(newData).some(f => f !== 'registered_at' && normalize(existing[f]) !== normalize(newData[f]));
       }
 
-      let added = 0, updated = 0, skipped = 0, errors = 0;
+      // fix40：「状態」「除籍理由」「除籍年度」列（任意）
+      const statusIdx   = headers.findIndex(h => h === '状態');
+      const wReasonIdx  = headers.findIndex(h => h.includes('除籍理由'));
+      const wYearIdx    = headers.findIndex(h => h.includes('除籍年度'));
+
+      let added = 0, updated = 0, skipped = 0, errors = 0, withdrawnCnt = 0;
+      const toInsert = [];
 
       for (const row of dataRows) {
         const title = String(row[titleIdx] || '').trim();
@@ -9980,10 +9992,13 @@ async function handleImportFile(input) {
         const isbnClean = isbnRaw.replace(/-/g, '');
         const regNo = String(row[getCol('registration_no')] || '').trim();
 
-        // 重複チェック：登録番号 → ISBN → 書名 の優先順位
-        const existing = (regNo && existingByRegNo[regNo])
-          || (isbnClean && existingByIsbn[isbnClean])
-          || existingByTitle[title];
+        // fix40：登録番号がある行は「登録番号だけ」で照合する。
+        // 以前は登録番号で見つからないとISBN→書名で照合していたため、複本（同じISBN・別の登録番号）が
+        // 既存レコードを上書きしてしまい、複本が1件にまとまる不具合があった。
+        // ISBN・書名での照合は、登録番号が空の行だけに限る。
+        const existing = regNo
+          ? existingByRegNo[regNo]
+          : ((isbnClean && existingByIsbn[isbnClean]) || existingByTitle[title]);
 
         const bookData = {
           school_cd:            currentSchoolCd,
@@ -9993,11 +10008,10 @@ async function handleImportFile(input) {
           category:             String(row[getCol('category')] || '').trim() || null,
           language:             String(row[getCol('language')] || '').trim() || null,
           isbn:                 isbnRaw || null,
-          registration_no:      String(row[getCol('registration_no')] || '').trim() || null,
-          copies:               parseInt(row[getCol('copies')]) || 1,
+          registration_no:      regNo || null,
+          copies:               1,   // fix40：1レコード＝1冊
           is_donated:           String(row[getCol('is_donated')] || '') === '寄贈',
           donated_by:           String(row[getCol('donated_by')] || '').trim() || null,
-          registered_at:        new Date().toISOString().slice(0,10),
         };
 
         // 納品日
@@ -10013,32 +10027,55 @@ async function handleImportFile(input) {
         const priceRaw = row[getCol('price')];
         if (priceRaw && !isNaN(parseInt(priceRaw))) bookData.price = parseInt(priceRaw);
 
-        // fix22：Excelのカテゴリー列が空欄の場合、既存のNDC由来の分類（NDL取得・AI推定・複本流用）を
-        // 空文字やnullで上書きしてしまわないよう保護する。Excel側に実際の値がある場合のみ上書きする。
+        // fix22：Excelのカテゴリー列が空欄の場合、既存のNDC由来の分類を上書きしない
         if (existing && (bookData.category === null || bookData.category === '') && existing.category) {
           bookData.category = existing.category;
+        }
+        // fix40：既存レコードの空でない項目を、Excelの空欄で消さない
+        if (existing) {
+          ['author','publisher','language','isbn','donated_by'].forEach(f => {
+            if ((bookData[f] === null || bookData[f] === '') && existing[f]) bookData[f] = existing[f];
+          });
+        }
+
+        // fix40：「状態」列が「除籍」なら除籍として登録する（除籍年度が空なら年度なし＝過去の除籍扱い）
+        const st = statusIdx !== -1 ? String(row[statusIdx] || '').trim() : '';
+        if (st === '除籍' && !(existing && existing.status === 'withdrawn')) {
+          bookData.status = 'withdrawn';
+          bookData.withdrawn_at = new Date().toISOString();
+          bookData.withdrawn_reason = (wReasonIdx !== -1 && String(row[wReasonIdx] || '').trim()) || 'その他';
+          const wy = wYearIdx !== -1 ? parseInt(String(row[wYearIdx] || '').replace('年度','')) : NaN;
+          bookData.withdrawn_fiscal_year = isNaN(wy) ? null : wy;
+          withdrawnCnt++;
         }
 
         try {
           if (existing) {
             if (isDifferent(existing, bookData)) {
-              // 内容が違う → 上書き
               const { error } = await db.from('books').update(bookData).eq('id', existing.id);
               if (error) errors++;
               else updated++;
             } else {
-              // 内容が同じ → スキップ
               skipped++;
             }
           } else {
-            // 新規追加
-            const { error } = await db.from('books').insert(bookData);
-            if (error) errors++;
-            else added++;
+            // 新規追加：同じファイル内の登録番号の重複は1件だけにする
+            if (regNo) existingByRegNo[regNo] = { id: null, ...bookData };
+            bookData.registered_at = new Date().toISOString().slice(0,10);
+            toInsert.push(bookData);
           }
         } catch(e) {
           errors++;
         }
+      }
+
+      // fix40：新規分は200件ずつまとめて登録する
+      for (let i = 0; i < toInsert.length; i += 200) {
+        resultEl.innerHTML = `<div style="color:var(--text3);font-size:13px;">登録中…（${Math.min(i + 200, toInsert.length)} / ${toInsert.length}）</div>`;
+        const chunk = toInsert.slice(i, i + 200);
+        const { error } = await db.from('books').insert(chunk);
+        if (error) { errors += chunk.length; console.warn('インポート登録エラー:', error); }
+        else added += chunk.length;
       }
 
       resultEl.innerHTML = `
@@ -10047,6 +10084,7 @@ async function handleImportFile(input) {
           <div style="color:var(--green);">新規追加：${added}件</div>
           ${updated > 0 ? `<div style="color:var(--blue);">内容更新：${updated}件</div>` : ''}
           ${skipped > 0 ? `<div style="color:var(--text3);">変更なしスキップ：${skipped}件</div>` : ''}
+          ${withdrawnCnt > 0 ? `<div style="color:var(--text3);">うち除籍として登録・更新：${withdrawnCnt}件</div>` : ''}
           ${errors > 0 ? `<div style="color:var(--red);">エラー：${errors}件</div>` : ''}
         </div>`;
       await loadBooks(currentSchoolCd);
