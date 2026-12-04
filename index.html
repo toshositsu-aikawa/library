@@ -3213,7 +3213,7 @@ function escHtml(str) {
 // ============================================================
 // Supabase 接続設定
 // ============================================================
-console.log('%c📚 図書館システム v2026-12-05-fix41（インポート：項目の組み合わせごとにまとめて登録・失敗時は1件ずつ再試行してエラー内容を表示）', 'color:#3dd68c;font-weight:bold;font-size:14px');
+console.log('%c📚 図書館システム v2026-12-05-fix42（インポート：ISBNがない本も空欄のまま登録できるように）', 'color:#3dd68c;font-weight:bold;font-size:14px');
 
 const SUPABASE_URL = 'https://yxcedrosznhjwurljrhu.supabase.co'
 const SUPABASE_KEY = 'sb_publishable_JaeKjAYNsT8_2pdaa2iL0Q_nTfZLmXa'
@@ -10007,7 +10007,7 @@ async function handleImportFile(input) {
           publisher:            String(row[getCol('publisher')] || '').trim() || null,
           category:             String(row[getCol('category')] || '').trim() || null,
           language:             String(row[getCol('language')] || '').trim() || null,
-          isbn:                 isbnRaw || null,
+          isbn:                 isbnRaw,   // fix42：ISBNがない本は空文字で登録（独自バーコード発行の対象になる）
           registration_no:      regNo || null,
           copies:               1,   // fix40：1レコード＝1冊
           is_donated:           String(row[getCol('is_donated')] || '') === '寄贈',
