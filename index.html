@@ -3213,7 +3213,7 @@ function escHtml(str) {
 // ============================================================
 // Supabase 接続設定
 // ============================================================
-console.log('%c📚 図書館システム v2026-12-05-fix42（インポート：ISBNがない本も空欄のまま登録できるように）', 'color:#3dd68c;font-weight:bold;font-size:14px');
+console.log('%c📚 図書館システム v2026-12-05-fix43（ログイン時の学校コード・役割を app_metadata 優先で読む）', 'color:#3dd68c;font-weight:bold;font-size:14px');
 
 const SUPABASE_URL = 'https://yxcedrosznhjwurljrhu.supabase.co'
 const SUPABASE_KEY = 'sb_publishable_JaeKjAYNsT8_2pdaa2iL0Q_nTfZLmXa'
@@ -3628,9 +3628,11 @@ async function doLogin() {
     return;
   }
 
-  const schoolCd = data.user?.user_metadata?.school_cd;
-  const schoolName = data.user?.user_metadata?.school_name;
-  const role = data.user?.user_metadata?.role;
+  // fix43：学校コード・役割は本人が書き換えられない app_metadata を優先して読む
+  const _am = data.user?.app_metadata || {}, _um = data.user?.user_metadata || {};
+  const schoolCd = _am.school_cd || _um.school_cd;
+  const schoolName = _am.school_name || _um.school_name;
+  const role = _am.role || _um.role;
   hideAdminUI();   // fix23：前のログインの管理画面状態をリセット（adminの場合は下で再表示）
   if (schoolCd) {
     loginSchoolCd = schoolCd;
@@ -3717,9 +3719,11 @@ document.addEventListener('DOMContentLoaded', () => {
 // セッション復元（リロード時に再ログイン不要）
 db.auth.onAuthStateChange(async (event, session) => {
   if (session?.user) {
-    const schoolCd   = session.user.user_metadata?.school_cd;
-    const schoolName = session.user.user_metadata?.school_name;
-    const role       = session.user.user_metadata?.role;
+    // fix43：app_metadata を優先
+    const _am = session.user.app_metadata || {}, _um = session.user.user_metadata || {};
+    const schoolCd   = _am.school_cd || _um.school_cd;
+    const schoolName = _am.school_name || _um.school_name;
+    const role       = _am.role || _um.role;
     if (schoolCd) {
       loginSchoolCd = schoolCd;
       if (role === 'admin') {
