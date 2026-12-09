@@ -3216,7 +3216,7 @@ function escHtml(str) {
 // ============================================================
 // Supabase 接続設定
 // ============================================================
-console.log('%c📚 図書館システム v2026-12-10-fix46（台帳に載っていない本の番号は、台帳の取り込み・候補表示で使用済みにしない）', 'color:#3dd68c;font-weight:bold;font-size:14px');
+console.log('%c📚 図書館システム v2026-12-10-fix47（点検でスキャンしたとき、本の備考を画面に出す）', 'color:#3dd68c;font-weight:bold;font-size:14px');
 
 const SUPABASE_URL = 'https://yxcedrosznhjwurljrhu.supabase.co'
 const SUPABASE_KEY = 'sb_publishable_JaeKjAYNsT8_2pdaa2iL0Q_nTfZLmXa'
@@ -8392,7 +8392,7 @@ async function handleInvScan() {
         .select('id').eq('session_id', currentSessionId).eq('book_id', book.id).limit(1);
       if (already && already.length > 0) {
         const regNo = book.registration_no ? `（登録番号：${book.registration_no}）` : '';
-        fb.innerHTML = `<div class="feedback warn"><div class="fb-icon">⚠️</div><div style="flex:1;"><div class="fb-title">スキャン済みです</div><div class="fb-body">${book.title}${regNo}</div>
+        fb.innerHTML = `<div class="feedback warn"><div class="fb-icon">⚠️</div><div style="flex:1;"><div class="fb-title">スキャン済みです</div><div class="fb-body">${book.title}${regNo}</div>${book.note ? `<div style="margin-top:6px;padding:6px 10px;background:var(--gold-dim);color:var(--text);border:1px solid var(--gold);border-radius:8px;font-size:.82em;line-height:1.5;">📝 ${ledgerEsc(book.note)}</div>` : ''}
           <div style="margin-top:6px;"><button onclick="invDifferentCopy(false)" style="font-size:.8em;background:var(--bg4);color:var(--text2);border:1px solid var(--border2);border-radius:8px;padding:3px 10px;cursor:pointer;">📌 手元の本は登録番号が違う → 別の1冊として登録</button></div>
         </div></div>`;
         addInvLog(t, book.title + regNo + ' ※スキャン済み', 'warn');
@@ -8435,6 +8435,7 @@ async function handleInvScan() {
       <div style="flex:1;">
         <div class="fb-title">確認済み</div>
         <div class="fb-body">${book.title}${regNoLabel}</div>
+        ${book.note ? `<div style="margin-top:6px;padding:6px 10px;background:var(--gold-dim);color:var(--text);border:1px solid var(--gold);border-radius:8px;font-size:.82em;line-height:1.5;">📝 ${ledgerEsc(book.note)}</div>` : ''}
         <div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">${yearBadge}
           <button onclick="invDifferentCopy(true)" style="font-size:.8em;background:var(--bg4);color:var(--text2);border:1px solid var(--border2);border-radius:8px;padding:3px 10px;cursor:pointer;">📌 登録番号が違う → 別の1冊として登録</button>
         </div>
