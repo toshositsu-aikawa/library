@@ -3213,7 +3213,7 @@ function escHtml(str) {
 // ============================================================
 // Supabase 接続設定
 // ============================================================
-console.log('%c📚 図書館システム v2026-12-05-fix43（ログイン時の学校コード・役割を app_metadata 優先で読む）', 'color:#3dd68c;font-weight:bold;font-size:14px');
+console.log('%c📚 図書館システム v2026-12-10-fix44（未確認本Excelに備考列を追加）', 'color:#3dd68c;font-weight:bold;font-size:14px');
 
 const SUPABASE_URL = 'https://yxcedrosznhjwurljrhu.supabase.co'
 const SUPABASE_KEY = 'sb_publishable_JaeKjAYNsT8_2pdaa2iL0Q_nTfZLmXa'
@@ -11813,7 +11813,7 @@ async function exportUnscannedExcel() {
     for (let i = 0; i < unscannedIds.length; i += 500) {
       const chunk = unscannedIds.slice(i, i + 500);
       const { data, error } = await db.from('books')
-        .select('registration_no, title, author, publisher, isbn, category, purchase_fiscal_year, delivery_date')
+        .select('registration_no, title, author, publisher, isbn, category, purchase_fiscal_year, delivery_date, note')
         .in('id', chunk);
       if (error) throw error;
       unscannedBooks = unscannedBooks.concat(data || []);
@@ -11839,7 +11839,7 @@ async function exportUnscannedExcel() {
       [`${schoolName} 未確認本一覧（点検セッション）　出力日: ${today}`],
       [`対象：${unscannedBooks.length.toLocaleString()}件（このセッションで一度もスキャン・確認できなかった本）`],
       [],
-      ['No.', '登録番号', '書名', '著者', '出版社', 'カテゴリー', 'ISBN', '購入年度', '納品日'],
+      ['No.', '登録番号', '書名', '著者', '出版社', 'カテゴリー', 'ISBN', '購入年度', '納品日', '備考'],
       ...unscannedBooks.map((b, i) => [
         i + 1,
         b.registration_no || '',
@@ -11850,14 +11850,15 @@ async function exportUnscannedExcel() {
         b.isbn || '',
         b.purchase_fiscal_year ? b.purchase_fiscal_year + '年度' : '',
         b.delivery_date ? b.delivery_date.slice(0,10) : '',
+        b.note || '',
       ]),
     ];
 
     const ws = XLSX.utils.aoa_to_sheet(rows);
     ws['!cols'] = [
-      {wch:5},{wch:10},{wch:35},{wch:20},{wch:18},{wch:14},{wch:14},{wch:10},{wch:12}
+      {wch:5},{wch:10},{wch:35},{wch:20},{wch:18},{wch:14},{wch:14},{wch:10},{wch:12},{wch:40}
     ];
-    ws['!merges'] = [{s:{r:0,c:0},e:{r:0,c:8}}, {s:{r:1,c:0},e:{r:1,c:8}}];
+    ws['!merges'] = [{s:{r:0,c:0},e:{r:0,c:9}}, {s:{r:1,c:0},e:{r:1,c:9}}];
 
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, '未確認本一覧');
