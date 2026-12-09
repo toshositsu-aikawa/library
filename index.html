@@ -2154,6 +2154,9 @@ body.student-mode .student-step {
           💾 蔵書データをExcel出力
         </button>
         <div style="border-top:1px solid var(--border);padding-top:14px;margin-top:4px;">
+          <div style="background:var(--bg3);border:1px solid var(--orange);border-radius:8px;padding:10px 12px;margin-bottom:12px;font-size:.85em;color:var(--text);line-height:1.6;">
+            ⚠️ <strong>ここは「蔵書を登録する」画面です。</strong><br>入れたデータは、そのまま蔵書の冊数・統計に数えられます。<br>紙の台帳のデータを取り込むときは、下の「📜 紙台帳データの取り込み」を使ってください。
+          </div>
           <div style="font-size:.85em;color:var(--text2);margin-bottom:10px;">ExcelファイルからCSVまたはXLSXで蔵書データを一括インポートします。<br>既存データと比較して変更があれば自動更新、同じなら自動スキップします。</div>
           <label style="display:block;width:100%;">
             <input type="file" id="importFileInput" accept=".xlsx,.xls,.csv" style="display:none;" onchange="handleImportFile(this)">
@@ -3213,7 +3216,7 @@ function escHtml(str) {
 // ============================================================
 // Supabase 接続設定
 // ============================================================
-console.log('%c📚 図書館システム v2026-12-10-fix44（未確認本Excelに備考列を追加）', 'color:#3dd68c;font-weight:bold;font-size:14px');
+console.log('%c📚 図書館システム v2026-12-10-fix45（蔵書インポート画面に紙台帳との取り違え注意を追加／未確認本の出力に備考列）', 'color:#3dd68c;font-weight:bold;font-size:14px');
 
 const SUPABASE_URL = 'https://yxcedrosznhjwurljrhu.supabase.co'
 const SUPABASE_KEY = 'sb_publishable_JaeKjAYNsT8_2pdaa2iL0Q_nTfZLmXa'
@@ -9876,6 +9879,9 @@ async function handleImportFile(input) {
   const file = input.files[0];
   if (!file) return;
   input.value = ''; // リセット
+
+  // fix45：紙台帳データを間違えて蔵書に入れないための確認
+  if (!confirm('ここは「蔵書を登録する」画面です。\n入れたデータは蔵書の冊数・統計に数えられます。\n\n・このシステムから出力した蔵書のExcel → このまま「OK」\n・紙の台帳のデータ → 「キャンセル」して、「紙台帳データの取り込み」から入れてください\n\n蔵書として取り込みますか？')) return;
 
   const resultEl = document.getElementById('importResult');
   resultEl.innerHTML = '<div style="color:var(--text3);font-size:13px;">読み込み中…</div>';
