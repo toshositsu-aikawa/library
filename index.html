@@ -2579,6 +2579,10 @@ body.student-mode .student-step {
           <option value="">未設定</option>
         </select>
       </div>
+      <div class="form-group">
+        <label class="form-label">備考（点検でスキャンしたとき画面に出ます）</label>
+        <textarea class="form-input" id="editNote" rows="3" style="resize:vertical;" placeholder="例：台帳と書名が違う。ラベルの番号を確認"></textarea>
+      </div>
       <div class="btn-row" style="margin-top:8px;">
         <button class="btn btn-ghost" onclick="closeModal('editBookModal')">キャンセル</button>
         <button class="btn btn-primary" onclick="saveBookEdit()">💾 保存</button>
@@ -3216,7 +3220,7 @@ function escHtml(str) {
 // ============================================================
 // Supabase 接続設定
 // ============================================================
-console.log('%c📚 図書館システム v2026-12-10-fix47（点検でスキャンしたとき、本の備考を画面に出す）', 'color:#3dd68c;font-weight:bold;font-size:14px');
+console.log('%c📚 図書館システム v2026-12-10-fix48（備考を、編集画面・点検画面から書き換えられる／詳細画面に表示）', 'color:#3dd68c;font-weight:bold;font-size:14px');
 
 const SUPABASE_URL = 'https://yxcedrosznhjwurljrhu.supabase.co'
 const SUPABASE_KEY = 'sb_publishable_JaeKjAYNsT8_2pdaa2iL0Q_nTfZLmXa'
@@ -8367,6 +8371,19 @@ async function registerHomeBook() {
   document.getElementById(isInv ? 'invIsbn' : 'homeIsbn')?.focus();
 }
 
+// fix48：点検中に、その場で本の備考を書く・直す（空にすると備考を消す）
+async function quickEditNote(bookId) {
+  const last = window._invLastScan && window._invLastScan.book;
+  const cur = (last && last.id === bookId) ? (last.note || '') : '';
+  const v = prompt('この本の備考を入力してください。\n（空にして「OK」を押すと、備考を消します）', cur);
+  if (v === null) return;
+  const note = v.trim() || null;
+  const { error } = await db.from('books').update({ note }).eq('id', bookId);
+  if (error) { alert('備考の保存に失敗しました: ' + error.message); return; }
+  if (last && last.id === bookId) last.note = note;
+  alert(note ? '備考を保存しました' : '備考を消しました');
+}
+
 async function handleInvScan() {
   const input = document.getElementById('invIsbn');
   const val = input.value.trim();
@@ -8438,6 +8455,7 @@ async function handleInvScan() {
         ${book.note ? `<div style="margin-top:6px;padding:6px 10px;background:var(--gold-dim);color:var(--text);border:1px solid var(--gold);border-radius:8px;font-size:.82em;line-height:1.5;">📝 ${ledgerEsc(book.note)}</div>` : ''}
         <div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">${yearBadge}
           <button onclick="invDifferentCopy(true)" style="font-size:.8em;background:var(--bg4);color:var(--text2);border:1px solid var(--border2);border-radius:8px;padding:3px 10px;cursor:pointer;">📌 登録番号が違う → 別の1冊として登録</button>
+          <button onclick="quickEditNote(${book.id})" style="font-size:.8em;background:var(--bg4);color:var(--text2);border:1px solid var(--border2);border-radius:8px;padding:3px 10px;cursor:pointer;">📝 備考を${book.note ? '編集' : '書く'}</button>
         </div>
       </div>
     </div>`;
@@ -8761,10 +8779,15 @@ async function openBookDetail(bookId) {
         <div style="font-size:13px;color:var(--text3);width:90px;flex-shrink:0;">購入年度</div>
         <div style="font-size:14px;font-weight:500;">${data.purchase_fiscal_year ? data.purchase_fiscal_year+'年度' : data.delivery_date ? data.delivery_date.slice(0,4)+'年' : '—'}</div>
       </div>
-      <div class="overdue-row" style="padding:12px 0;border:none;">
+      <div class="overdue-row" style="padding:12px 0;${data.note ? '' : 'border:none;'}">
         <div style="font-size:13px;color:var(--text3);width:90px;flex-shrink:0;">ISBN</div>
         <div style="font-size:13px;font-family:monospace;color:var(--text2);">${escHtml(data.isbn || '—')}</div>
       </div>
+      ${data.note ? `
+      <div class="overdue-row" style="padding:12px 0;border:none;">
+        <div style="font-size:13px;color:var(--text3);width:90px;flex-shrink:0;">📝 備考</div>
+        <div style="font-size:14px;line-height:1.5;">${escHtml(data.note)}</div>
+      </div>` : ''}
     </div>
     ${calilSectionHtml(data)}
     <div class="divider"></div>
@@ -9044,6 +9067,7 @@ function openEditBookModal() {
   document.getElementById('editPrice').value = d.price || '';
   document.getElementById('editDeliveryDate').value = d.delivery_date ? d.delivery_date.slice(0,10) : '';
   document.getElementById('editFiscalYear').value = d.purchase_fiscal_year || '';
+  document.getElementById('editNote').value = d.note || '';
   loadShelvesIntoSelect('editShelfId', d.shelf_id);
   // 言語フィールド
   onCategoryChange(d.category || '', d.language || '');
@@ -9067,6 +9091,7 @@ async function saveBookEdit() {
     delivery_date:        document.getElementById('editDeliveryDate').value || null,
     purchase_fiscal_year: document.getElementById('editFiscalYear').value ? Number(document.getElementById('editFiscalYear').value) : null,
     shelf_id:             shelfVal ? Number(shelfVal) : null,
+    note:                 document.getElementById('editNote').value.trim() || null,
   };
   const { error } = await db.from('books').update(updates).eq('id', currentBookId);
   if (error) { alert('保存に失敗しました: ' + error.message); return; }
